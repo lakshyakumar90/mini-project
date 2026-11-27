@@ -1,57 +1,93 @@
 const Redis = require('ioredis');
 
-const redisUrl = process.env.REDIS_URI || process.env.REDIS_URL || 'redis://localhost:6379';
+const getRedisUrl = () =>
+  process.env.REDIS_URI || process.env.REDIS_URL || 'redis://localhost:6379';
 
-const redisOptions = {
+const buildRedisOptions = (overrides = {}) => ({
   maxRetriesPerRequest: null,
   enableReadyCheck: true,
   lazyConnect: true,
   retryStrategy(times) {
+    if (process.env.NODE_ENV === 'test' && times > 2) return null;
     if (times > 5) {
-      console.warn('⚠️ Redis connection retries exceeded limit. Running in local fallback mode without Redis.');
-      return null; // Stop retrying after 5 failed attempts
+      if (process.env.NODE_ENV !== 'test') {
+        console.warn('⚠️ Redis connection retries exceeded limit. Running in local fallback mode without Redis.');
+      }
+      return null;
     }
-    const delay = Math.min(times * 200, 2000);
-    return delay;
-  }
+    return Math.min(times * 200, 2000);
+  },
+  ...overrides
+});
+
+/**
+ * Factory to create an independent Redis client (useful for multi-server
+ * tests or dedicated pub/sub connections).
+ */
+const createRedisClient = (url = getRedisUrl(), overrides = {}) => {
+  const client = new Redis(url, buildRedisOptions(overrides));
+  client.on('error', (err) => {
+    if (err.code !== 'ECONNREFUSED' && process.env.NODE_ENV !== 'test') {
+      console.error('❌ Redis Error:', err.message);
+    }
+  });
+  return client;
 };
 
-const redisClient = new Redis(redisUrl, redisOptions);
-const pubClient = new Redis(redisUrl, redisOptions);
-const subClient = new Redis(redisUrl, redisOptions);
+const redisClient = createRedisClient();
+const pubClient = createRedisClient();
+const subClient = createRedisClient();
 
-redisClient.on('connect', () => {
-  console.log('✅ Redis Connected');
-});
-
-redisClient.on('error', (err) => {
-  if (err.code === 'ECONNREFUSED') {
-    // Suppress spammy connection refused errors in dev
-  } else {
-    console.error('❌ Redis Error:', err.message);
+redisClient.on('ready', () => {
+  if (process.env.NODE_ENV !== 'test') {
+    console.log('✅ Redis Connected & Ready');
   }
 });
 
-pubClient.on('error', () => {});
-subClient.on('error', () => {});
+const isRedisReady = (client = redisClient) => Boolean(client && client.status === 'ready');
+const arePubSubReady = (pub = pubClient, sub = subClient) =>
+  isRedisReady(pub) && isRedisReady(sub);
 
-// Connect lazily without unhandled rejections
 const connectRedis = async () => {
   try {
-    await Promise.all([
-      redisClient.connect(),
-      pubClient.connect(),
-      subClient.connect()
-    ]);
-  } catch (err) {
-    console.warn('⚠️ Redis not available or connection refused. Continuing without Redis cluster adapter.');
+    const clients = [redisClient, pubClient, subClient].filter(
+      (c) => c.status === 'wait' || c.status === 'close' || c.status === 'end'
+    );
+    await Promise.all(clients.map((c) => c.connect()));
+    return true;
+  } catch {
+    if (process.env.NODE_ENV !== 'test') {
+      console.warn('⚠️ Redis not available or connection refused. Continuing in local fallback mode.');
+    }
+    return false;
   }
 };
 
-connectRedis();
+const disconnectRedis = async () => {
+  const clients = [redisClient, pubClient, subClient];
+  await Promise.allSettled(
+    clients.map((c) => {
+      if (c.status === 'ready' || c.status === 'connect' || c.status === 'connecting') {
+        return c.quit();
+      }
+      c.disconnect();
+      return Promise.resolve();
+    })
+  );
+};
+
+// Auto-connect outside test environments so tests control lifecycle explicitly
+if (process.env.NODE_ENV !== 'test') {
+  connectRedis();
+}
 
 module.exports = {
   redisClient,
   pubClient,
-  subClient
+  subClient,
+  createRedisClient,
+  isRedisReady,
+  arePubSubReady,
+  connectRedis,
+  disconnectRedis
 };
