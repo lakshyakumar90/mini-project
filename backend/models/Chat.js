@@ -1,68 +1,67 @@
-const mongoose = require("mongoose");
+const mongoose = require('mongoose');
 
-const messageSchema = new mongoose.Schema({
+const messageSchema = new mongoose.Schema(
+  {
     senderId: {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: "User",
-        required: true
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true
     },
     text: {
-        type: String,
-        required: true
+      type: String,
+      required: true,
+      maxlength: 5000
+    },
+    clientMessageId: {
+      type: String,
+      default: undefined
     },
     timestamp: {
-        type: Date,
-        default: Date.now
+      type: Date,
+      default: Date.now
     },
     status: {
-        type: String,
-        enum: ['sent', 'delivered', 'read'],
-        default: 'sent'
+      type: String,
+      enum: ['sent', 'delivered', 'read'],
+      default: 'sent'
     }
-}, { timestamps: true });
+  },
+  { timestamps: true }
+);
 
-const chatSchema = new mongoose.Schema({
-    participants: [{
+const chatSchema = new mongoose.Schema(
+  {
+    participants: [
+      {
         type: mongoose.Schema.Types.ObjectId,
-        ref: "User",
+        ref: 'User',
         required: true
-    }],
+      }
+    ],
     messages: [messageSchema],
     lastMessage: {
-        type: Date,
-        default: Date.now
+      type: Date,
+      default: Date.now
     }
-}, { timestamps: true });
+  },
+  { timestamps: true }
+);
 
-// Add middleware to prevent duplicate messages and update lastMessage
-chatSchema.pre('save', function(next) {
-    if (this.isModified('messages') && this.messages.length > 0) {
-        // Get the last message that's being added
-        const newMessage = this.messages[this.messages.length - 1];
-
-        // Check if this is a duplicate (same sender, same text, within 2 seconds)
-        const duplicates = this.messages.slice(0, -1).filter(msg =>
-            msg.senderId.toString() === newMessage.senderId.toString() &&
-            msg.text === newMessage.text &&
-            Math.abs(new Date(msg.timestamp) - new Date(newMessage.timestamp)) < 2000
-        );
-
-        if (duplicates.length > 0) {
-            // Remove the duplicate message
-            this.messages.pop();
-            console.log('Prevented duplicate message:', newMessage.text);
-        } else {
-            // Update lastMessage timestamp
-            this.lastMessage = newMessage.timestamp;
-        }
+// Update lastMessage timestamp on save without mutating/popping messages
+chatSchema.pre('save', function (next) {
+  if (this.isModified('messages') && this.messages.length > 0) {
+    const last = this.messages[this.messages.length - 1];
+    if (last && last.timestamp) {
+      this.lastMessage = last.timestamp;
     }
-    next();
+  }
+  next();
 });
 
-// Create indexes for faster queries
+// Indexes for fast conversation lookup, sorting, and idempotency checks
 chatSchema.index({ participants: 1 });
 chatSchema.index({ lastMessage: -1 });
+chatSchema.index({ 'messages.clientMessageId': 1 }, { sparse: true });
 
-const Chat = mongoose.model("Chat", chatSchema);
+const Chat = mongoose.model('Chat', chatSchema);
 module.exports = Chat;
-
