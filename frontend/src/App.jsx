@@ -13,6 +13,7 @@ import MainLayout from './components/layout/MainLayout';
 import { getCurrentUser, clearAuthData } from './store/slices/authSlice';
 import { setStoredToken, AUTH_EXPIRED_EVENT } from './services/apiClient';
 import { refreshNetworkState } from './store/slices/connectionSlice';
+import socketService from './services/socketService';
 
 // Pages
 import LandingPage from './pages/LandingPage';
@@ -35,44 +36,57 @@ import UserProfilePage from './pages/UserProfilePage';
 import ProfilePage from './pages/ProfilePage';
 import SearchPage from './pages/SearchPage';
 
-// Initialize theme from localStorage or system preference
 const initializeTheme = () => {
   const savedTheme = localStorage.getItem('theme');
 
-  if (savedTheme === 'dark' ||
-      (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+  if (
+    savedTheme === 'dark' ||
+    (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)
+  ) {
     document.documentElement.classList.add('dark');
   } else {
     document.documentElement.classList.remove('dark');
   }
 };
 
-// Picks up ?oauth=success&token=... on ANY route change (OAuth landing,
-// or login?redirect=... loop) — persists token + refreshes auth + strips URL
+// Picks up OAuth token from hash fragment (#oauth=success&token=...) or legacy query string,
+// persists it, refreshes auth, and strips token immediately from browser URL
 const OAuthTokenHandler = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const dispatch = useDispatch();
 
   useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const oauthToken = params.get('token');
-    if (params.get('oauth') === 'success' && oauthToken) {
+    const hashStr = location.hash ? location.hash.replace(/^#/, '') : '';
+    const hashParams = new URLSearchParams(hashStr);
+    const searchParams = new URLSearchParams(location.search);
+
+    const isHashOAuth = hashParams.get('oauth') === 'success' && hashParams.get('token');
+    const isQueryOAuth = searchParams.get('oauth') === 'success' && searchParams.get('token');
+
+    if (isHashOAuth || isQueryOAuth) {
+      const oauthToken = isHashOAuth ? hashParams.get('token') : searchParams.get('token');
       setStoredToken(oauthToken);
       dispatch(getCurrentUser());
-      params.delete('token');
-      params.delete('oauth');
+
+      if (isQueryOAuth) {
+        searchParams.delete('token');
+        searchParams.delete('oauth');
+      }
       navigate(
-        { pathname: location.pathname, search: params.toString() ? `?${params.toString()}` : '' },
+        {
+          pathname: location.pathname,
+          search: searchParams.toString() ? `?${searchParams.toString()}` : '',
+          hash: ''
+        },
         { replace: true }
       );
     }
   }, [location, navigate, dispatch]);
 
-  // Any API call that 401s with a token (expired/invalid session) lands here:
-  // wipe auth state and bounce to login instead of showing raw errors
   useEffect(() => {
     const handleExpired = () => {
+      socketService.disconnect(dispatch);
       dispatch(clearAuthData());
       navigate('/login?session=expired', { replace: true });
     };
@@ -88,7 +102,6 @@ const App = () => {
   const { isAuthenticated } = useSelector((state) => state.auth);
 
   useEffect(() => {
-    // Get current user on app load (Bearer token attached via interceptor)
     dispatch(getCurrentUser());
     initializeTheme();
   }, [dispatch]);
@@ -104,16 +117,27 @@ const App = () => {
       <ErrorBoundary>
         <OAuthTokenHandler />
         <Routes>
-          <Route path="/docs/*" element={<Suspense fallback={<div className="p-8 text-sm text-muted-foreground">Loading documentation…</div>}><DocsPage /></Suspense>} />
-          {/* Public Routes */}
+          <Route
+            path="/docs/*"
+            element={
+              <Suspense fallback={<div className="p-8 text-sm text-muted-foreground">Loading documentation…</div>}>
+                <DocsPage />
+              </Suspense>
+            }
+          />
           <Route path="/" element={<LandingPage />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/signup" element={<SignupPage />} />
           <Route path="/terms" element={<TermsPage />} />
           <Route path="/privacy" element={<PrivacyPage />} />
 
-          {/* Protected Routes */}
-          <Route element={<ProtectedRoute><MainLayout /></ProtectedRoute>}>
+          <Route
+            element={
+              <ProtectedRoute>
+                <MainLayout />
+              </ProtectedRoute>
+            }
+          >
             <Route path="/feed" element={<FeedPage />} />
             <Route path="/jobs" element={<JobsPage />} />
             <Route path="/jobs/:id" element={<JobDetailPage />} />
@@ -126,7 +150,6 @@ const App = () => {
             <Route path="/chat" element={<ChatPage />} />
           </Route>
 
-          {/* 404 Route */}
           <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </ErrorBoundary>

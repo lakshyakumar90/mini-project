@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { fetchJobsThunk, setJobFilters, resetJobFilters } from '@/store/slices/jobSlice';
-import { Briefcase, Plus, Search, Filter, X, Sparkles, MapPin, Users } from 'lucide-react';
+import { Briefcase, Plus, Search, X } from 'lucide-react';
 import JobCard from '@/components/jobs/JobCard';
 import CreateJobModal from '@/components/jobs/CreateJobModal';
 import ApplyJobModal from '@/components/jobs/ApplyJobModal';
+
+const JOB_TYPES = ['all', 'full-time', 'part-time', 'contract', 'freelance', 'internship', 'collab'];
+const LOCATION_TYPES = ['all', 'remote', 'hybrid', 'onsite'];
 
 const JobsPage = () => {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -28,7 +31,12 @@ const JobsPage = () => {
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
-    dispatch(setJobFilters({ search: searchInput }));
+    dispatch(setJobFilters({ search: searchInput.trim() }));
+  };
+
+  const handleResetFilters = () => {
+    setSearchInput('');
+    dispatch(resetJobFilters());
   };
 
   const handleLoadMore = () => {
@@ -39,7 +47,6 @@ const JobsPage = () => {
 
   return (
     <div className="max-w-[1100px] mx-auto py-6 px-4 font-inter space-y-8 animate-fade-bg-in">
-      {/* Header Banner */}
       <div className="dub-card-paper p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-border">
         <div className="space-y-1">
           <span className="dub-pill text-[11px] py-0.5 px-2.5">
@@ -61,7 +68,6 @@ const JobsPage = () => {
         </button>
       </div>
 
-      {/* Filter & Search Bar */}
       <div className="dub-card p-4 space-y-4">
         <form onSubmit={handleSearchSubmit} className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
@@ -70,7 +76,7 @@ const JobsPage = () => {
               type="text"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search roles, companies, required tech stack keywords..."
+              placeholder="Search roles, companies, required tech stack keywords (e.g. C++, React)..."
               className="dub-input !pl-10 text-xs sm:text-sm py-2"
             />
           </div>
@@ -78,7 +84,7 @@ const JobsPage = () => {
             <button type="submit" className="dub-btn-primary text-xs py-2 px-5">
               Search
             </button>
-            {filters.search && (
+            {(filters.search || searchInput) && (
               <button
                 type="button"
                 onClick={() => {
@@ -86,6 +92,7 @@ const JobsPage = () => {
                   dispatch(setJobFilters({ search: '' }));
                 }}
                 className="dub-btn-outline text-xs py-2 px-3 text-muted-foreground"
+                aria-label="Clear search"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -93,11 +100,10 @@ const JobsPage = () => {
           </div>
         </form>
 
-        {/* Type & Location Filters */}
         <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-border">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-muted-foreground font-semibold mr-1">Type:</span>
-            {['all', 'full-time', 'contract', 'collab'].map((t) => (
+            {JOB_TYPES.map((t) => (
               <button
                 key={t}
                 onClick={() => handleTypeFilter(t)}
@@ -114,7 +120,7 @@ const JobsPage = () => {
 
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-muted-foreground font-semibold mr-1">Location:</span>
-            {['all', 'remote', 'hybrid'].map((loc) => (
+            {LOCATION_TYPES.map((loc) => (
               <button
                 key={loc}
                 onClick={() => handleLocationFilter(loc)}
@@ -131,7 +137,6 @@ const JobsPage = () => {
         </div>
       </div>
 
-      {/* Listings Grid */}
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {[1, 2, 3, 4, 5, 6].map((n) => (
@@ -154,7 +159,7 @@ const JobsPage = () => {
         <div className="dub-card p-8 text-center bg-red-500/10 border border-red-500/20 text-red-500 text-sm space-y-3">
           <p>{error}</p>
           <button
-            onClick={() => dispatch(fetchJobsThunk(filters))}
+            onClick={() => dispatch(fetchJobsThunk({ ...filters, append: false }))}
             className="dub-btn-outline text-xs"
           >
             Retry
@@ -173,18 +178,12 @@ const JobsPage = () => {
                 : 'Be the first to post a role or collaboration opportunity for the developer community!'}
             </p>
           </div>
-          {(filters.search || filters.type !== 'all' || filters.locationType !== 'all') ? (
-            <button
-              onClick={() => dispatch(resetJobFilters())}
-              className="dub-btn-outline text-xs py-2 px-4"
-            >
+          {filters.search || filters.type !== 'all' || filters.locationType !== 'all' ? (
+            <button onClick={handleResetFilters} className="dub-btn-outline text-xs py-2 px-4">
               Reset Filters
             </button>
           ) : (
-            <button
-              onClick={() => setIsCreateOpen(true)}
-              className="dub-btn-primary text-xs py-2 px-4"
-            >
+            <button onClick={() => setIsCreateOpen(true)} className="dub-btn-primary text-xs py-2 px-4">
               Post First Listing
             </button>
           )}
@@ -197,7 +196,6 @@ const JobsPage = () => {
             ))}
           </div>
 
-          {/* Load More Button */}
           {hasMore && (
             <div className="text-center pt-4 pb-8">
               <button
@@ -212,7 +210,6 @@ const JobsPage = () => {
         </div>
       )}
 
-      {/* Modals */}
       <CreateJobModal isOpen={isCreateOpen} onClose={() => setIsCreateOpen(false)} />
       <ApplyJobModal isOpen={!!applyJob} onClose={() => setApplyJob(null)} job={applyJob} />
     </div>

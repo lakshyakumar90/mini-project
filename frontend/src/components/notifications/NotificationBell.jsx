@@ -1,7 +1,11 @@
 import { useState, useRef, useEffect } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { Link, useNavigate } from 'react-router-dom';
-import { markNotificationReadThunk, markAllNotificationsReadThunk, deleteNotificationThunk } from '@/store/slices/notificationSlice';
+import {
+  markNotificationReadThunk,
+  markAllNotificationsReadThunk,
+  deleteNotificationThunk
+} from '@/store/slices/notificationSlice';
 import { Bell, CheckCheck, Trash2, MessageSquare, UserPlus, Heart, Briefcase, ExternalLink } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { formatDistanceToNow } from 'date-fns';
@@ -12,7 +16,7 @@ const NotificationBell = () => {
   const dispatch = useDispatch();
   const navigate = useNavigate();
 
-  const { items = [], unreadCount = 0, loading } = useSelector((state) => state.notifications);
+  const { items = [], unreadCount = 0 } = useSelector((state) => state.notifications);
 
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -30,20 +34,20 @@ const NotificationBell = () => {
     }
     setIsOpen(false);
 
-    // Route to appropriate destination based on type/entity
+    const senderId = item.sender?._id || item.sender;
     if (item.type === 'new_message') {
-      navigate('/chat');
+      navigate(senderId ? `/chat?userId=${senderId}` : '/chat');
     } else if (item.type === 'connection_request') {
       navigate('/requests');
     } else if (item.type === 'connection_accepted') {
-      navigate(`/user/${item.sender?._id || item.sender}`);
+      navigate(`/user/${senderId}`);
     } else if (item.type === 'post_comment' || item.type === 'post_like') {
       navigate('/feed');
     } else if (item.type === 'job_application') {
       if (item.entityId) navigate(`/jobs/${item.entityId}`);
       else navigate('/jobs');
-    } else {
-      navigate(`/user/${item.sender?._id || item.sender}`);
+    } else if (senderId) {
+      navigate(`/user/${senderId}`);
     }
   };
 
@@ -63,9 +67,15 @@ const NotificationBell = () => {
     }
   };
 
+  const formatTime = (createdAt) => {
+    if (!createdAt) return 'Just now';
+    const d = new Date(createdAt);
+    if (Number.isNaN(d.getTime())) return 'Just now';
+    return formatDistanceToNow(d, { addSuffix: true });
+  };
+
   return (
     <div className="relative" ref={dropdownRef}>
-      {/* Bell Button */}
       <button
         onClick={() => setIsOpen(!isOpen)}
         className="relative p-2 rounded-full hover:bg-accent text-foreground transition-all duration-200 focus:outline-none"
@@ -79,10 +89,8 @@ const NotificationBell = () => {
         )}
       </button>
 
-      {/* Dropdown Menu */}
       {isOpen && (
-        <div className="absolute right-0 mt-2 w-80 md:w-96 rounded-xl border border-border bg-card shadow-2xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-          {/* Header */}
+        <div className="absolute right-0 mt-2 w-[calc(100vw-2rem)] sm:w-96 max-w-sm rounded-xl border border-border bg-card shadow-2xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-200">
           <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-muted/30">
             <div className="flex items-center space-x-2">
               <h3 className="font-semibold text-sm">Notifications</h3>
@@ -103,7 +111,6 @@ const NotificationBell = () => {
             )}
           </div>
 
-          {/* List */}
           <div className="max-h-80 overflow-y-auto divide-y divide-border/40">
             {items.length === 0 ? (
               <div className="p-8 text-center text-muted-foreground text-xs space-y-2">
@@ -136,11 +143,10 @@ const NotificationBell = () => {
                       <span className="font-semibold">{item.sender?.name || 'Someone'}</span> {item.message}
                     </p>
                     <span className="text-[10px] text-muted-foreground block mt-1">
-                      {item.createdAt ? formatDistanceToNow(new Date(item.createdAt), { addSuffix: true }) : 'Just now'}
+                      {formatTime(item.createdAt)}
                     </span>
                   </div>
 
-                  {/* Unread dot & delete */}
                   <div className="flex flex-col items-end justify-between self-stretch ml-1">
                     {!item.read && <span className="w-2 h-2 rounded-full bg-primary mb-1"></span>}
                     <button
@@ -148,8 +154,9 @@ const NotificationBell = () => {
                         e.stopPropagation();
                         dispatch(deleteNotificationThunk(item._id));
                       }}
-                      className="text-muted-foreground hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity p-1"
+                      className="text-muted-foreground hover:text-red-500 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity p-1"
                       title="Delete notification"
+                      aria-label="Delete notification"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -159,7 +166,6 @@ const NotificationBell = () => {
             )}
           </div>
 
-          {/* Footer */}
           <div className="p-2 border-t border-border bg-muted/20 text-center">
             <Link
               to="/dashboard"

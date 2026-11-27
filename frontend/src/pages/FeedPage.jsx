@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { fetchPosts, setTab, setTag } from '@/store/slices/postSlice';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
-import { Sparkles, Plus, Flame, Clock, Filter, X, Code2, Compass } from 'lucide-react';
+import { Sparkles, Flame, Clock, Filter, X, Code2, Compass } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import PostCard from '@/components/posts/PostCard';
 import CreatePostModal from '@/components/posts/CreatePostModal';
@@ -44,7 +44,6 @@ const FeedPage = () => {
 
   return (
     <div className="max-w-[1100px] mx-auto py-6 px-4 font-inter space-y-8 animate-fade-bg-in">
-      {/* Header Banner */}
       <div className="dub-card-paper p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-border">
         <div className="space-y-1">
           <span className="dub-pill text-[11px] py-0.5 px-2.5">
@@ -64,9 +63,7 @@ const FeedPage = () => {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Center Feed (span 8 after removing left profile card) */}
         <div className="lg:col-span-8 space-y-5">
-          {/* Create Post Trigger Bar */}
           <div
             onClick={() => setIsCreateModalOpen(true)}
             className="dub-card p-3 sm:p-4 flex items-center gap-2.5 sm:gap-3.5 cursor-pointer group shadow-subtle w-full max-w-full overflow-hidden"
@@ -87,7 +84,6 @@ const FeedPage = () => {
             </button>
           </div>
 
-          {/* Feed Header & Tabs */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
             <div className="flex items-center gap-1.5 bg-secondary p-1 rounded-[8px] border border-border">
               <button
@@ -117,21 +113,20 @@ const FeedPage = () => {
             {selectedTag && (
               <div className="flex items-center gap-1.5 bg-[#2563eb] text-white px-3 py-1 rounded-full text-xs font-geist shadow-subtle">
                 <span>#{selectedTag}</span>
-                <button onClick={() => dispatch(setTag(null))} className="hover:opacity-80">
+                <button onClick={() => dispatch(setTag(null))} className="hover:opacity-80" aria-label="Clear tag filter">
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
             )}
           </div>
 
-          {/* Posts List */}
           {loading ? (
             <SkeletonCard count={3} showCode={true} />
           ) : error ? (
             <div className="dub-card p-8 text-center bg-red-500/10 border border-red-500/20 text-red-500 text-sm space-y-3">
               <p>{error}</p>
               <button
-                onClick={() => dispatch(fetchPosts({ tab: currentTab }))}
+                onClick={() => dispatch(fetchPosts({ tab: currentTab, tag: selectedTag, append: false }))}
                 className="dub-btn-outline text-xs"
               >
                 Retry
@@ -163,7 +158,6 @@ const FeedPage = () => {
                 <PostCard key={post._id} post={post} />
               ))}
 
-              {/* Load More Button */}
               {hasMore && (
                 <div className="text-center pt-4 pb-6">
                   <button
@@ -179,9 +173,7 @@ const FeedPage = () => {
           )}
         </div>
 
-        {/* Right Sidebar - Tech Stack Filter & Directory (span 4) */}
         <div className="lg:col-span-4 space-y-5">
-          {/* Tech Stack Filter */}
           <div className="dub-card p-5 space-y-4">
             <div className="flex items-center justify-between">
               <span className="text-xs font-satoshi font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
@@ -213,7 +205,6 @@ const FeedPage = () => {
             </div>
           </div>
 
-          {/* Directory Navigation Card */}
           <div className="dub-card p-5 space-y-3 bg-secondary">
             <div className="flex items-center gap-2 text-foreground font-satoshi font-semibold text-sm">
               <Compass className="w-4 h-4 text-[#2563eb]" />
@@ -231,7 +222,6 @@ const FeedPage = () => {
         </div>
       </div>
 
-      {/* Create Post Slide-Over Modal */}
       <CreatePostModal isOpen={isCreateModalOpen} onClose={() => setIsCreateModalOpen(false)} />
     </div>
   );
