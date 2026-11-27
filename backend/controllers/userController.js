@@ -1,7 +1,13 @@
 const User = require('../models/User');
 const Connection = require('../models/Connection');
 const jwt = require('jsonwebtoken');
-const { getFileUrl, resolveImageUrl } = require('../middleware/upload');
+const mongoose = require('mongoose');
+const { resolveImageUrl } = require('../middleware/upload');
+const { escapeRegex, isValidObjectId } = require('../utils/sanitize');
+const { getCached, setCached, invalidateCache } = require('../utils/cache');
+
+const PROFILE_CACHE_TTL = 60;
+const profileCacheKey = (id) => `user:profile:${id}`;
 
 // Generate JWT token
 const generateToken = (id) => {
@@ -10,24 +16,24 @@ const generateToken = (id) => {
   });
 };
 
+const getCookieOptions = () => {
+  const isProd = process.env.NODE_ENV === 'production';
+  return {
+    httpOnly: true,
+    sameSite: isProd ? 'none' : 'lax',
+    secure: isProd
+  };
+};
+
 // Send token as cookie and in response
 const sendTokenResponse = (user, statusCode, res) => {
-  // Create token
   const token = generateToken(user._id);
 
-  // Cookie options
-  const cookieOptions = {
-    expires: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), // 30 days
-    httpOnly: true,
-    sameSite: 'none',
-    secure: true // Required with sameSite: 'none'
-  };
-  
+  res.cookie('jwt', token, {
+    ...getCookieOptions(),
+    expires: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+  });
 
-  // Set cookie
-  res.cookie('jwt', token, cookieOptions);
-
-  // Return response
   res.status(statusCode).json({
     success: true,
     user: {
@@ -35,7 +41,7 @@ const sendTokenResponse = (user, statusCode, res) => {
       name: user.name,
       email: user.email,
       profilePicture: user.profilePicture,
-      token // Include token in response for backward compatibility
+      token
     }
   });
 };
@@ -45,25 +51,29 @@ const sendTokenResponse = (user, statusCode, res) => {
 // @access  Public
 const register = async (req, res) => {
   try {
-    const { name, email, password } = req.body;
+    const { name, email, password } = req.body || {};
 
-    // Check if user already exists
-    const userExists = await User.findOne({ email });
+    if (!name || !email || !password) {
+      return res.status(400).json({
+        success: false,
+        message: 'Name, email, and password are required'
+      });
+    }
+
+    const normalizedEmail = String(email).trim().toLowerCase();
+
+    const userExists = await User.findOne({ email: normalizedEmail });
     if (userExists) {
       return res.status(400).json({ success: false, message: 'User already exists' });
     }
 
-    // Create new user
     const user = await User.create({
-      name,
-      email,
-      password,
+      name: String(name).trim(),
+      email: normalizedEmail,
+      password
     });
 
-    if (user) {
-      // Send token response with cookie
-      sendTokenResponse(user, 201, res);
-    }
+    sendTokenResponse(user, 201, res);
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
   }
@@ -74,21 +84,27 @@ const register = async (req, res) => {
 // @access  Public
 const login = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
 
-    // Check if user exists
-    const user = await User.findOne({ email }).select('+password');
-    if (!user) {
+    if (!email || !password) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide both email and password'
+      });
+    }
+
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const user = await User.findOne({ email: normalizedEmail }).select('+password');
+
+    if (!user || !user.password) {
       return res.status(401).json({ success: false, message: 'Invalid email or password' });
     }
 
-    // Check if password is correct
     const isMatch = await user.correctPassword(password, user.password);
     if (!isMatch) {
       return res.status(401).json({ success: false, message: 'Invalid email or password' });
     }
 
-    // Send token response with cookie
     sendTokenResponse(user, 200, res);
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
@@ -100,37 +116,35 @@ const login = async (req, res) => {
 // @access  Private
 const getProfile = async (req, res) => {
   try {
-    // Get user data
     const user = await User.findById(req.user._id);
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found' });
     }
 
-    // Get connections
-    const connections = await Connection.find({
-      $or: [
-        { requester: req.user._id, status: 'accepted' },
-        { recipient: req.user._id, status: 'accepted' }
-      ]
-    }).populate('requester recipient', 'name email profilePicture');
+    const [connections, connectionRequests, sentRequests] = await Promise.all([
+      Connection.find({
+        $or: [
+          { requester: req.user._id, status: 'accepted' },
+          { recipient: req.user._id, status: 'accepted' }
+        ]
+      }).populate('requester recipient', 'name email profilePicture'),
+      Connection.find({
+        recipient: req.user._id,
+        status: 'pending'
+      }).populate('requester', 'name email profilePicture'),
+      Connection.find({
+        requester: req.user._id,
+        status: 'pending'
+      }).populate('recipient', 'name email profilePicture')
+    ]);
 
-    // Get connection requests
-    const connectionRequests = await Connection.find({
-      recipient: req.user._id,
-      status: 'pending'
-    }).populate('requester', 'name email profilePicture');
-
-    // Get sent requests
-    const sentRequests = await Connection.find({
-      requester: req.user._id,
-      status: 'pending'
-    }).populate('recipient', 'name email profilePicture');
-
-    // Map connections to return the connected user (not the current user)
-    const connectedUsers = connections.map(connection => {
-      const isRequester = connection.requester._id.toString() === req.user._id.toString();
-      return isRequester ? connection.recipient : connection.requester;
-    });
+    const connectedUsers = connections
+      .map((connection) => {
+        if (!connection.requester || !connection.recipient) return null;
+        const isRequester = connection.requester._id.toString() === req.user._id.toString();
+        return isRequester ? connection.recipient : connection.requester;
+      })
+      .filter(Boolean);
 
     res.status(200).json({
       success: true,
@@ -141,11 +155,18 @@ const getProfile = async (req, res) => {
         bio: user.bio,
         skills: user.skills,
         profilePicture: user.profilePicture,
+        coverImage: user.coverImage,
+        location: user.location,
+        openToCollab: user.openToCollab,
+        pinnedProjects: user.pinnedProjects,
         githubUrl: user.githubUrl,
         linkedinUrl: user.linkedinUrl,
+        githubUsername: user.githubUsername,
+        githubStats: user.githubStats,
+        githubRepos: user.githubRepos,
         connections: connectedUsers,
-        connectionRequests: connectionRequests.map(request => request.requester),
-        sentRequests: sentRequests.map(request => request.recipient)
+        connectionRequests: connectionRequests.map((r) => r.requester).filter(Boolean),
+        sentRequests: sentRequests.map((r) => r.recipient).filter(Boolean)
       }
     });
   } catch (error) {
@@ -168,16 +189,14 @@ const updateProfile = async (req, res) => {
       coverImage,
       location,
       openToCollab,
-      pinnedProjects,
-      techStack
-    } = req.body;
+      pinnedProjects
+    } = req.body || {};
 
     const user = await User.findById(req.user._id);
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found' });
     }
 
-    // Update fields
     if (name !== undefined) user.name = name;
     if (bio !== undefined) user.bio = bio;
     if (skills !== undefined) user.skills = skills;
@@ -186,11 +205,11 @@ const updateProfile = async (req, res) => {
     if (profilePicture !== undefined) user.profilePicture = profilePicture;
     if (coverImage !== undefined) user.coverImage = coverImage;
     if (location !== undefined) user.location = location;
-    if (openToCollab !== undefined) user.openToCollab = openToCollab;
+    if (openToCollab !== undefined) user.openToCollab = Boolean(openToCollab);
     if (pinnedProjects !== undefined) user.pinnedProjects = pinnedProjects;
-    if (techStack !== undefined) user.techStack = techStack;
 
     const updatedUser = await user.save();
+    await invalidateCache(profileCacheKey(req.user._id));
 
     res.status(200).json({
       success: true,
@@ -209,10 +228,13 @@ const uploadAvatarImage = async (req, res) => {
     if (!req.file) {
       return res.status(400).json({ success: false, message: 'No file uploaded' });
     }
-    const fileUrl = await resolveImageUrl(req.file, 'avatars', 'avatars', [{ width: 500, height: 500, crop: 'limit' }]);
+    const fileUrl = await resolveImageUrl(req.file, 'avatars', 'avatars', [
+      { width: 500, height: 500, crop: 'limit' }
+    ]);
     const user = await User.findById(req.user._id);
     user.profilePicture = fileUrl;
     const updatedUser = await user.save();
+    await invalidateCache(profileCacheKey(req.user._id));
 
     res.status(200).json({
       success: true,
@@ -233,10 +255,13 @@ const uploadCoverImage = async (req, res) => {
     if (!req.file) {
       return res.status(400).json({ success: false, message: 'No file uploaded' });
     }
-    const fileUrl = await resolveImageUrl(req.file, 'covers', 'covers', [{ width: 1600, height: 600, crop: 'limit' }]);
+    const fileUrl = await resolveImageUrl(req.file, 'covers', 'covers', [
+      { width: 1600, height: 600, crop: 'limit' }
+    ]);
     const user = await User.findById(req.user._id);
     user.coverImage = fileUrl;
     const updatedUser = await user.save();
+    await invalidateCache(profileCacheKey(req.user._id));
 
     res.status(200).json({
       success: true,
@@ -254,44 +279,42 @@ const uploadCoverImage = async (req, res) => {
 // @access  Private
 const getAllUsers = async (req, res) => {
   try {
-    const mongoose = require('mongoose');
     const { cursor, page = 1, limit = 10, skills, location, openToCollab } = req.query;
-    const limitNum = Math.min(parseInt(limit) || 10, 30);
-    const skip = (parseInt(page) - 1) * limitNum;
+    const pageNum = Math.max(parseInt(page, 10) || 1, 1);
+    const limitNum = Math.min(Math.max(parseInt(limit, 10) || 10, 1), 30);
+    const skip = (pageNum - 1) * limitNum;
 
-    // Build filter query
     const filter = {};
     if (skills) {
-      const skillsArr = skills.split(',').map(s => s.trim()).filter(Boolean);
+      const skillsArr = String(skills)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
       if (skillsArr.length > 0) filter.skills = { $in: skillsArr };
     }
-    if (location && location.trim() !== '') {
-      filter.location = { $regex: location.trim(), $options: 'i' };
+    if (location && String(location).trim() !== '') {
+      filter.location = { $regex: escapeRegex(String(location).trim()), $options: 'i' };
     }
     if (openToCollab === 'true') {
       filter.openToCollab = true;
     }
 
-    // Get all connections for the current user
     const connections = await Connection.find({
       $or: [
         { requester: req.user._id, status: 'accepted' },
         { recipient: req.user._id, status: 'accepted' }
       ]
-    });
+    }).lean();
 
-    // Extract IDs of connected users
-    const connectedUserIds = connections.map(connection => {
-      return connection.requester.toString() === req.user._id.toString()
+    const connectedUserIds = connections.map((connection) =>
+      connection.requester.toString() === req.user._id.toString()
         ? connection.recipient
-        : connection.requester;
-    });
+        : connection.requester
+    );
 
-    // Exclude current user and existing connections
     const excludedIds = [req.user._id, ...connectedUserIds];
     filter._id = { $nin: excludedIds };
 
-    // If cursor is provided, use cursor-based pagination
     if (cursor && mongoose.Types.ObjectId.isValid(cursor)) {
       filter._id = { $nin: excludedIds, $lt: new mongoose.Types.ObjectId(cursor) };
       const users = await User.find(filter)
@@ -311,20 +334,20 @@ const getAllUsers = async (req, res) => {
       });
     }
 
-    // Otherwise, use standard offset pagination
-    const users = await User.find(filter)
-      .select('name email bio skills profilePicture role githubUsername githubUrl location openToCollab')
-      .sort({ _id: -1 })
-      .skip(skip)
-      .limit(limitNum);
-
-    const total = await User.countDocuments(filter);
+    const [users, total] = await Promise.all([
+      User.find(filter)
+        .select('name email bio skills profilePicture role githubUsername githubUrl location openToCollab')
+        .sort({ _id: -1 })
+        .skip(skip)
+        .limit(limitNum),
+      User.countDocuments(filter)
+    ]);
 
     res.status(200).json({
       success: true,
       users,
       pagination: {
-        page: parseInt(page),
+        page: pageNum,
         limit: limitNum,
         total,
         pages: Math.ceil(total / limitNum),
@@ -337,17 +360,30 @@ const getAllUsers = async (req, res) => {
   }
 };
 
-// @desc    Get user by ID
+// @desc    Get user by ID (with Redis cache-aside)
 // @route   GET /api/users/:id
 // @access  Private
 const getUserById = async (req, res) => {
   try {
-    const user = await User.findById(req.params.id)
-      .select('name email bio skills profilePicture githubUrl linkedinUrl');
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid user ID format' });
+    }
+
+    const cacheKey = profileCacheKey(req.params.id);
+    const cached = await getCached(cacheKey);
+    if (cached) {
+      return res.status(200).json({ success: true, user: cached });
+    }
+
+    const user = await User.findById(req.params.id).select(
+      'name email bio skills profilePicture coverImage location openToCollab pinnedProjects githubUrl linkedinUrl githubUsername githubStats githubRepos createdAt'
+    );
 
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found' });
     }
+
+    await setCached(cacheKey, user.toObject(), PROFILE_CACHE_TTL);
 
     res.status(200).json({
       success: true,
@@ -358,14 +394,13 @@ const getUserById = async (req, res) => {
   }
 };
 
-// @desc    Logout user / clear cookie
+// @desc    Logout user / clear cookie with matching attributes
 // @route   GET /api/users/logout
 // @access  Public
 const logout = (req, res) => {
-  // Set cookie to expire in 10 seconds
   res.cookie('jwt', 'logged_out', {
-    expires: new Date(Date.now() + 10 * 1000),
-    httpOnly: true
+    ...getCookieOptions(),
+    expires: new Date(Date.now() + 10 * 1000)
   });
 
   res.status(200).json({
@@ -374,64 +409,62 @@ const logout = (req, res) => {
   });
 };
 
-// @desc    Search users by name or skills
+// @desc    Search users by name or skills (ReDoS-safe + bounded pagination)
 // @route   GET /api/users/search
 // @access  Private
 const searchUsers = async (req, res) => {
   try {
     const { query, page = 1, limit = 10 } = req.query;
-    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const pageNum = Math.max(parseInt(page, 10) || 1, 1);
+    const limitNum = Math.min(Math.max(parseInt(limit, 10) || 10, 1), 50);
+    const skip = (pageNum - 1) * limitNum;
 
-    if (!query || query.trim().length === 0) {
-      return res.status(400).json({ 
-        success: false, 
-        message: 'Search query is required' 
+    if (!query || String(query).trim().length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Search query is required'
       });
     }
 
-    // Only exclude the current user from search results.
-    // Search is meant to be a global directory, so excluding connections makes it feel "broken".
-    const excludedIds = [req.user._id];
+    const trimmed = String(query).trim();
+    const safePattern = escapeRegex(trimmed);
 
-    // Create search criteria for name and skills
     const searchCriteria = {
-      _id: { $nin: excludedIds },
+      _id: { $nin: [req.user._id] },
       $or: [
-        { name: { $regex: query.trim(), $options: 'i' } }, // Case-insensitive name search
-        { skills: { $elemMatch: { $regex: query.trim(), $options: 'i' } } } // Case-insensitive skills search
+        { name: { $regex: safePattern, $options: 'i' } },
+        { skills: { $elemMatch: { $regex: safePattern, $options: 'i' } } }
       ]
     };
 
-    // Find users matching the search criteria
-    const users = await User.find(searchCriteria)
-      .select('name email bio skills profilePicture role githubUrl linkedinUrl')
-      .skip(skip)
-      .limit(parseInt(limit))
-      .sort({ name: 1 }); // Sort by name alphabetically
-
-    // Get total count for pagination
-    const total = await User.countDocuments(searchCriteria);
+    const [users, total] = await Promise.all([
+      User.find(searchCriteria)
+        .select('name email bio skills profilePicture role githubUrl linkedinUrl location openToCollab')
+        .skip(skip)
+        .limit(limitNum)
+        .sort({ name: 1 }),
+      User.countDocuments(searchCriteria)
+    ]);
 
     res.status(200).json({
       success: true,
       users,
-      query: query.trim(),
+      query: trimmed,
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page: pageNum,
+        limit: limitNum,
         total,
-        pages: Math.ceil(total / parseInt(limit))
+        pages: Math.ceil(total / limitNum)
       }
     });
   } catch (error) {
-    res.status(400).json({ 
-      success: false, 
-      message: error.message 
+    res.status(400).json({
+      success: false,
+      message: error.message
     });
   }
 };
 
-// Export all controller functions
 module.exports = {
   register,
   login,

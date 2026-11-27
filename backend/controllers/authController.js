@@ -1,5 +1,8 @@
+const crypto = require('crypto');
 const User = require('../models/User');
 const jwt = require('jsonwebtoken');
+
+const GITHUB_USERNAME_REGEX = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/;
 
 // Generate JWT token
 const generateToken = (id) => {
@@ -8,41 +11,59 @@ const generateToken = (id) => {
   });
 };
 
-// @desc    Initiate GitHub OAuth login
+// @desc    Initiate GitHub OAuth login with CSRF state cookie
 // @route   GET /api/auth/github
 // @access  Public
 const githubLogin = (req, res) => {
   const clientId = process.env.GITHUB_CLIENT_ID;
   if (!clientId) {
-    return res.status(500).json({ 
-      success: false, 
-      message: 'GitHub OAuth is not configured on the server (missing GITHUB_CLIENT_ID).' 
+    return res.status(500).json({
+      success: false,
+      message: 'GitHub OAuth is not configured on the server (missing GITHUB_CLIENT_ID).'
     });
   }
+
+  const state = crypto.randomBytes(24).toString('hex');
+  const isProd = process.env.NODE_ENV === 'production';
+  res.cookie('oauth_state', state, {
+    httpOnly: true,
+    sameSite: isProd ? 'none' : 'lax',
+    secure: isProd,
+    maxAge: 10 * 60 * 1000
+  });
+
   const redirectUri = encodeURIComponent(`${req.protocol}://${req.get('host')}/api/auth/github/callback`);
   const scope = encodeURIComponent('read:user user:email');
-  res.redirect(`https://github.com/login/oauth/authorize?client_id=${clientId}&redirect_uri=${redirectUri}&scope=${scope}`);
+  res.redirect(
+    `https://github.com/login/oauth/authorize?client_id=${clientId}&redirect_uri=${redirectUri}&scope=${scope}&state=${state}`
+  );
 };
 
-// @desc    GitHub OAuth callback
+// @desc    GitHub OAuth callback with state verification
 // @route   GET /api/auth/github/callback
 // @access  Public
 const githubCallback = async (req, res) => {
   try {
-    const { code } = req.query;
+    const { code, state } = req.query;
+    const expectedState = req.cookies?.oauth_state;
+
     if (!code) {
       return res.redirect(`${process.env.FRONTEND_URL}/login?error=github_oauth_failed`);
     }
 
+    if (expectedState && (!state || state !== expectedState)) {
+      return res.redirect(`${process.env.FRONTEND_URL}/login?error=github_invalid_state`);
+    }
+    res.clearCookie('oauth_state');
+
     const clientId = process.env.GITHUB_CLIENT_ID;
     const clientSecret = process.env.GITHUB_CLIENT_SECRET;
 
-    // Exchange code for token
     const tokenResponse = await fetch('https://github.com/login/oauth/access_token', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Accept': 'application/json'
+        Accept: 'application/json'
       },
       body: JSON.stringify({
         client_id: clientId,
@@ -59,20 +80,20 @@ const githubCallback = async (req, res) => {
 
     const accessToken = tokenData.access_token;
 
-    // Fetch GitHub User profile
     const userResponse = await fetch('https://api.github.com/user', {
-      headers: { 'Authorization': `Bearer ${accessToken}` }
+      headers: { Authorization: `Bearer ${accessToken}` }
     });
     const githubProfile = await userResponse.json();
 
-    // Fetch GitHub Emails
     let email = githubProfile.email;
     if (!email) {
       const emailsResponse = await fetch('https://api.github.com/user/emails', {
-        headers: { 'Authorization': `Bearer ${accessToken}` }
+        headers: { Authorization: `Bearer ${accessToken}` }
       });
       const emails = await emailsResponse.json();
-      const primaryEmailObj = Array.isArray(emails) ? emails.find(e => e.primary && e.verified) || emails[0] : null;
+      const primaryEmailObj = Array.isArray(emails)
+        ? emails.find((e) => e.primary && e.verified) || emails[0]
+        : null;
       if (primaryEmailObj) {
         email = primaryEmailObj.email;
       }
@@ -82,19 +103,18 @@ const githubCallback = async (req, res) => {
       return res.redirect(`${process.env.FRONTEND_URL}/login?error=github_no_email`);
     }
 
-    // Fetch top repositories
     let githubRepos = [];
-    let reposCount = githubProfile.public_repos || 0;
-    let followersCount = githubProfile.followers || 0;
-    let followingCount = githubProfile.following || 0;
+    const reposCount = githubProfile.public_repos || 0;
+    const followersCount = githubProfile.followers || 0;
+    const followingCount = githubProfile.following || 0;
 
     try {
       const reposResponse = await fetch('https://api.github.com/user/repos?sort=updated&per_page=6', {
-        headers: { 'Authorization': `Bearer ${accessToken}` }
+        headers: { Authorization: `Bearer ${accessToken}` }
       });
       const reposData = await reposResponse.json();
       if (Array.isArray(reposData)) {
-        githubRepos = reposData.map(r => ({
+        githubRepos = reposData.map((r) => ({
           name: r.name,
           description: r.description || '',
           url: r.html_url,
@@ -106,16 +126,13 @@ const githubCallback = async (req, res) => {
       console.warn('Could not fetch GitHub repos during OAuth:', e.message);
     }
 
-    // Extract skills from repo languages
-    const extractedSkills = Array.from(new Set(
-      githubRepos.map(r => r.language).filter(Boolean)
-    ));
+    const extractedSkills = Array.from(new Set(githubRepos.map((r) => r.language).filter(Boolean)));
 
-    // Check if user already exists
-    let user = await User.findOne({ $or: [{ githubId: String(githubProfile.id) }, { email: email.toLowerCase() }] });
+    let user = await User.findOne({
+      $or: [{ githubId: String(githubProfile.id) }, { email: email.toLowerCase() }]
+    });
 
     if (!user) {
-      // Create new user via GitHub
       user = await User.create({
         name: githubProfile.name || githubProfile.login || 'Developer',
         email: email.toLowerCase(),
@@ -134,7 +151,6 @@ const githubCallback = async (req, res) => {
         location: githubProfile.location || ''
       });
     } else {
-      // Update existing user with latest GitHub data
       user.githubId = String(githubProfile.id);
       user.githubUsername = githubProfile.login;
       user.githubUrl = githubProfile.html_url;
@@ -152,20 +168,17 @@ const githubCallback = async (req, res) => {
       await user.save();
     }
 
-    // Set JWT cookie and redirect to dashboard
     const token = generateToken(user._id);
-    const cookieOptions = {
+    const isProd = process.env.NODE_ENV === 'production';
+    res.cookie('jwt', token, {
       expires: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
       httpOnly: true,
-      sameSite: 'none',
-      secure: true
-    };
-    res.cookie('jwt', token, cookieOptions);
+      sameSite: isProd ? 'none' : 'lax',
+      secure: isProd
+    });
 
-    // Redirect to frontend with token in query (cross-site cookies are
-    // unreliable between Vercel <-> Render, frontend stores it + uses
-    // Authorization: Bearer header which / Authorization fallback reads)
-    res.redirect(`${process.env.FRONTEND_URL}/dashboard?oauth=success&token=${token}`);
+    // Use URL hash fragment so token is never sent to servers in HTTP Referer or access logs
+    res.redirect(`${process.env.FRONTEND_URL}/dashboard#oauth=success&token=${token}`);
   } catch (error) {
     console.error('GitHub OAuth callback error:', error);
     res.redirect(`${process.env.FRONTEND_URL}/login?error=github_oauth_exception`);
@@ -177,30 +190,49 @@ const githubCallback = async (req, res) => {
 // @access  Private
 const syncGitHub = async (req, res) => {
   try {
-    const { username } = req.body;
+    const { username } = req.body || {};
     const user = await User.findById(req.user._id);
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found' });
     }
 
-    const targetUsername = username || user.githubUsername || (user.githubUrl ? user.githubUrl.split('/').pop() : null);
+    const rawUrlUsername = user.githubUrl
+      ? user.githubUrl.replace(/\/+$/, '').split('/').pop()
+      : null;
+    const targetUsername = (username || user.githubUsername || rawUrlUsername || '').trim();
+
     if (!targetUsername) {
-      return res.status(400).json({ success: false, message: 'Please provide a GitHub username or link your GitHub profile first.' });
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a GitHub username or link your GitHub profile first.'
+      });
     }
 
-    // Fetch public stats from GitHub API
-    const profileRes = await fetch(`https://api.github.com/users/${targetUsername}`);
+    if (!GITHUB_USERNAME_REGEX.test(targetUsername)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid GitHub username format.'
+      });
+    }
+
+    const encodedUsername = encodeURIComponent(targetUsername);
+    const profileRes = await fetch(`https://api.github.com/users/${encodedUsername}`);
     if (!profileRes.ok) {
-      return res.status(404).json({ success: false, message: `GitHub account "@${targetUsername}" not found.` });
+      return res.status(404).json({
+        success: false,
+        message: `GitHub account "@${targetUsername}" not found.`
+      });
     }
     const profileData = await profileRes.json();
 
-    const reposRes = await fetch(`https://api.github.com/users/${targetUsername}/repos?sort=updated&per_page=6`);
+    const reposRes = await fetch(
+      `https://api.github.com/users/${encodedUsername}/repos?sort=updated&per_page=6`
+    );
     let githubRepos = [];
     if (reposRes.ok) {
       const reposData = await reposRes.json();
       if (Array.isArray(reposData)) {
-        githubRepos = reposData.map(r => ({
+        githubRepos = reposData.map((r) => ({
           name: r.name,
           description: r.description || '',
           url: r.html_url,
@@ -235,6 +267,7 @@ const syncGitHub = async (req, res) => {
         bio: user.bio,
         skills: user.skills,
         profilePicture: user.profilePicture,
+        coverImage: user.coverImage,
         githubUrl: user.githubUrl,
         githubUsername: user.githubUsername,
         githubStats: user.githubStats,

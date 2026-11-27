@@ -97,6 +97,8 @@ const jobSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 jobSchema.index({ createdAt: -1 });
+jobSchema.index({ status: 1, createdAt: -1 });
+jobSchema.index({ postedBy: 1, createdAt: -1 });
 jobSchema.index({ skills: 1 });
 jobSchema.index({ type: 1 });
 jobSchema.index({ locationType: 1 });
